@@ -98,6 +98,8 @@
 
     .footer { color: #444; font-size: 0.72rem; margin-top: 22px; text-align: center; }
   </style>
+  <!-- Cloudflare Turnstile: the robot check; booth-relay refuses a registration without it -->
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 </head>
 <body>
   <!-- ── GDPR consent step (shown first, hides form) ─────────────────── -->
@@ -161,6 +163,9 @@
       <label>GSM <span class="opt">(optioneel)</span></label>
       <input name="cell" type="tel" autocomplete="tel" placeholder="+32 470 ...">
 
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAAF8818rslUgVAqiO" data-theme="dark"
+        data-language="nl" data-size="flexible" style="margin-top:16px;"></div>
+
       <button class="submit-btn" type="submit">Registreer 📸</button>
     </form>
 
@@ -189,6 +194,11 @@
       'https://booth-relay.thomaes-koen.workers.dev', // fallback: direct workers.dev
     ];
 
+    // The version of the privacy text above: a changed text gets a new one (the date),
+    // the same as data-consent-version in the booth's gdpr-modal.html.
+    const CONSENT_VERSION = '2026-12-13';
+    let consentGiven = false;
+
     // ── Read event params from URL ──────────────────────────────────────────
     const params    = new URLSearchParams(window.location.search);
     const eventId   = params.get('event') || '';
@@ -205,6 +215,7 @@
 
     // ── GDPR step ───────────────────────────────────────────────────────────
     document.getElementById('gdprAccept')?.addEventListener('click', () => {
+      consentGiven = true;
       document.getElementById('gdprCard').style.display  = 'none';
       document.getElementById('formCard').style.display  = '';
       document.getElementById('eventName').textContent   = decodedName;
@@ -258,17 +269,33 @@
       e.preventDefault();
 
       const btn = this.querySelector('.submit-btn');
+      const msg = document.getElementById('msg');
+      // Turnstile puts its token in a hidden field of the form
+      const { 'cf-turnstile-response': turnstile, ...data } = Object.fromEntries(new FormData(this));
+      if (!turnstile) {
+        msg.className     = 'msg-err';
+        msg.textContent   = '❌ Bevestig eerst even dat je geen robot bent (vakje boven de knop).';
+        msg.style.display = 'block';
+        return;
+      }
+
       btn.disabled    = true;
       btn.textContent = '...';
 
-      const data = Object.fromEntries(new FormData(this));
-      const msg  = document.getElementById('msg');
-
       try {
-        const result = await postRegister({ ...data, eventId, eventName: decodedName });
+        const result = await postRegister({
+          ...data,
+          eventId,
+          eventName: decodedName,
+          gdpr_ok: consentGiven,
+          consentVersion: CONSENT_VERSION,
+          turnstile,
+        });
 
         if (result.ok) {
           this.reset();
+          btn.textContent                                = 'Registreer 📸';
+          btn.disabled                                   = false;
           this.style.display                             = 'none';
           msg.style.display                              = 'none';
           document.getElementById('askMore').style.display = '';
@@ -292,11 +319,14 @@
         msg.style.display = 'block';
         btn.textContent   = 'Registreer 📸';
         btn.disabled      = false;
+      } finally {
+        window.turnstile?.reset(); // a token works once: a fresh one for the next try or guest
       }
     });
 
     // ── "Nog iemand toevoegen?" handlers ────────────────────────────────
     document.getElementById('btnYesMore')?.addEventListener('click', () => {
+      consentGiven = false; // the next guest agrees for themselves
       // Back to the GDPR card — clean slate
       document.getElementById('askMore').style.display           = 'none';
       document.getElementById('registrationForm').style.display  = '';
